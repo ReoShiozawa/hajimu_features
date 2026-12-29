@@ -1,0 +1,10 @@
+hajimu_features 0.1.0
+
+Hajimu native plugin SDK (hajimu_plugin.h and hajimu_abi.h), common
+helpers and file output helpers are copied from the sibling datetime
+package of the Hajimu project. See LICENSE and the SDK header notices.
+
+The plugin uses the C++17 standard library and system file APIs.
+No external ML library, dataset or Python runtime is bundled.
+Python 3 standard library is used only by tests/regression.py.
+The optional integration test uses a separately supplied hajimu_nn plugin.
