@@ -2,7 +2,7 @@
 
 ## 公式パッケージの導入
 
-v0.1.0 は macOS arm64 向けです。はじむ v1.6.0 で検証しています。
+v0.1.1 の対象は macOS arm64、Linux x64（Ubuntu 24.04）、Windows x64（MSYS2 UCRT64）です。はじむ v1.6.0 を使用します。
 新しいプロジェクトでは最初に `nihongo pkg init` を実行します。
 
 ```sh
@@ -14,9 +14,11 @@ nihongo pkg add hajimu_features
 
 見出し付き二次元配列を、はじむのNNに渡せる見出しなしの数値二次元配列に変換します。
 学習時にだけ補完値・中心・尺度・カテゴリ辞書を決め、変換時に更新しません。
-macOS、C++17、はじむ v1.6.0。実行時にPythonや外部MLライブラリは不要です。
+C++17。実行時にPythonや外部MLライブラリは不要です。
 
 ## 実行
+
+Ubuntu 24.04 は `g++ make python3`、MSYS2 UCRT64 は `make mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-python` を使用します。追加のライブラリは不要です。Windows の例：`make test HAJIMU=C:/path/hajimu.exe PYTHON=/ucrt64/bin/python3.exe`。
 
 ```sh
 make

@@ -11,7 +11,7 @@ plugin = root / "hajimu_features.hjp"
 
 
 def run(path, expected, cwd):
-    result = subprocess.run([runtime, path], cwd=cwd, timeout=30, capture_output=True,
+    result = subprocess.run([runtime.as_posix(), path.as_posix()], cwd=cwd, timeout=30, capture_output=True,
                             encoding="utf-8")
     actual = result.stdout.splitlines()
     if result.returncode or actual != expected:
@@ -30,7 +30,7 @@ with tempfile.TemporaryDirectory(dir=root) as tmp:
 
     def check(name, code, expected):
         path = folder / (name + ".jp")
-        path.write_text(f'取り込む "{plugin}" として F\n' + code, encoding="utf-8")
+        path.write_text(f'取り込む "{plugin.as_posix()}" として F\n' + code, encoding="utf-8")
         run(path, expected, folder)
 
     check("train", '''
@@ -164,7 +164,7 @@ print(F["numeric_stats"](F["load"]("stable.hjf"))[0][1])
 
     if os.environ.get("HAJIMU_NN"):
         nn = Path(os.environ["HAJIMU_NN"]).resolve()
-        check("nn", f'取り込む "{nn}" として N\n' + '''
+        check("nn", f'取り込む "{nn.as_posix()}" として N\n' + '''
 var trainRows=[["x","c"],[1,"A"],[2,"A"],[3,"B"],[4,"B"]]
 var prep=F["fit"](trainRows,["x"],["c"])
 var xtrain=F["transform"](prep,trainRows)
