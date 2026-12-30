@@ -1,4 +1,4 @@
-hajimu_features 0.1.1
+hajimu_features 0.2.0
 
 Hajimu native plugin SDK (hajimu_plugin.h and hajimu_abi.h), common
 helpers and file output helpers are copied from the sibling datetime

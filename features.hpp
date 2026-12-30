@@ -5,6 +5,7 @@
 #include <limits>
 
 constexpr int maxColumns=4096, maxWidth=32768, maxRows=200000;
+constexpr int maxCategoryKeys=200000;
 constexpr size_t maxBytes=16*1024*1024;
 using Names=vector<string>;
 
@@ -78,26 +79,67 @@ static double stableMean(const vector<double>& values){
     double mean=ldexp((total+correction)/values.size(),shift);
     return clamp(mean,*bounds.first,*bounds.second);
 }
+struct FitOptions {
+    string method="mean",scaling="standard",unknown="bucket";
+    int minCount=1,maxLevels=maxWidth;
+    optional<pair<double,double>> quantiles;
+};
+// 昇順の観測値から、端点を含む線形補間で分位点を求める。
+static double quantile(const vector<double>& values,double probability){
+    double pos=probability*(values.size()-1);
+    size_t i=size_t(pos);
+    if(i+1==values.size() || pos==i) return values[i];
+    return finiteResult(blend(values[i],values[i+1],pos-i));
+}
 struct Numeric {
     int index;
     double fill=0,center=0,scale=1;
-    void fit(const Table& t,const string& method,bool standardize){
+    optional<pair<double,double>> bounds=nullopt;
+    double clip(double x)const{
+        return bounds?clamp(x,bounds->first,bounds->second):x;
+    }
+    double project(double value)const{
+        value=clip(value);
+        double diff=value-center;
+        return isfinite(diff)?diff/scale:value/scale-center/scale;
+    }
+    void fit(const Table& t,const FitOptions& options){
+        auto& method=options.method;
+        auto& scaling=options.scaling;
         vector<double> observed;
         for(int r=1;r<=t.count;r++){
             auto x=number(t.cell(r,index),t.header[index],r);
             if(!x) continue;
             observed.push_back(*x);
         }
-        check(!observed.empty() || method=="zero","全件欠損: "+t.header[index]);
+        check(!observed.empty() || (method=="zero" && !options.quantiles &&
+              (scaling=="none" || scaling=="standard")),"全件欠損: "+t.header[index]);
+        if(options.quantiles){
+            sort(observed.begin(),observed.end());
+            bounds=make_pair(quantile(observed,options.quantiles->first),
+                             quantile(observed,options.quantiles->second));
+            for(double& value:observed) value=clip(value);
+        }
         double mean=stableMean(observed);
         if(method=="mean") fill=mean;
-        if(method=="median"){
+        if(!options.quantiles && (method=="median" || scaling=="robust" || scaling=="minmax"))
             sort(observed.begin(),observed.end());
+        if(method=="median"){
             size_t mid=observed.size()/2;
             fill=observed[mid];
             if(!(observed.size()%2)) fill=blend(fill,observed[mid-1],0.5);
         }
-        if(!standardize) return;
+        fill=clip(fill);
+        if(scaling=="none") return;
+        if(scaling=="robust" || scaling=="minmax"){
+            // 欠損の多い列でも補完値に四分位点を偏らせない。
+            bool robust=scaling=="robust";
+            center=robust?(method=="median"?fill:quantile(observed,0.5)):observed.front();
+            double lo=robust?quantile(observed,0.25):observed.front();
+            double hi=robust?quantile(observed,0.75):observed.back();
+            if(hi>lo) scale=finiteResult(hi-lo);
+            return;
+        }
         // 補完後の母標準偏差。二乗和を直接作らず、定数列の除数は1にする。
         int missing=t.count-int(observed.size());
         center=missing?finiteResult(blend(mean,fill,double(missing)/t.count)):mean;
@@ -114,8 +156,33 @@ struct Numeric {
     }
 };
 struct Categorical {
-    int index;
+    int index=0;
     map<string,int> levels;
+    set<string> rare;
+    int rareSlot=-1,missingSlot=-1;
+
+    void group(int minCount,int maxLevels){
+        if(minCount==1 && int(levels.size())<=maxLevels) return;
+        // 学習中だけ値を頻度に使い、同数なら入力順によらず辞書順を優先する。
+        vector<map<string,int>::iterator> ranked;
+        for(auto it=levels.begin();it!=levels.end();++it) ranked.push_back(it);
+        sort(ranked.begin(),ranked.end(),[](auto a,auto b){
+            return a->second==b->second ? a->first<b->first : a->second>b->second;
+        });
+        for(int i=0;i<int(ranked.size());i++){
+            auto it=ranked[i];
+            if(i>=maxLevels || it->second<minCount){
+                rare.insert(it->first);
+                levels.erase(it);
+            }
+        }
+    }
+    int lookup(const string& key)const{
+        if(key.empty()) return missingSlot;
+        auto it=levels.find(key);
+        if(it!=levels.end()) return it->second;
+        return rare.count(key) ? rareSlot : -1;
+    }
 };
 // 区切り記号をエスケープし、予約枠と同名の実カテゴリも区別する。
 static string escaped(const string& s){
@@ -152,6 +219,11 @@ struct Model {
                 entry.second=int(features.size());
                 append(key+"="+escaped(entry.first));
             }
+            if(!c.rare.empty()){
+                c.rareSlot=int(features.size());
+                append(key+"#rare");
+            }
+            c.missingSlot=int(features.size());
             append(key+"#missing");
             if(unknown=="bucket") append(key+"#unknown");
         }
@@ -167,26 +239,28 @@ struct Model {
         size_t pos=0;
         for(auto& n:numbers){
             auto x=number(t.cell(r,n.index),header[n.index],r);
-            double value=x.value_or(n.fill);
-            double diff=value-n.center;
-            out[pos++]=finiteResult(isfinite(diff)?diff/n.scale:value/n.scale-n.center/n.scale);
+            out[pos++]=finiteResult(n.project(x.value_or(n.fill)));
         }
         for(auto& c:categories){
-            auto key=category(t.cell(r,c.index));
-            auto it=c.levels.find(key);
-            pos+=c.levels.size();
-            if(key.empty()) out[pos]=1;
-            else if(it!=c.levels.end()) out[it->second]=1;
-            else if(unknown=="bucket") out[pos+1]=1;
+            int slot=c.lookup(category(t.cell(r,c.index)));
+            if(slot>=0) out[slot]=1;
+            else if(unknown=="bucket") out[c.missingSlot+1]=1;
             else if(unknown=="error") throw runtime_error("未知カテゴリ: "+header[c.index]+" 行"+to_string(r+1));
-            pos+=1+(unknown=="bucket");
         }
         return out;
     }
 };
 
-static Model learn(const Table& t,Names numeric,Names categorical,string method,bool standardize,string unknown){
+static Model learn(const Table& t,Names numeric,Names categorical,const FitOptions& options){
     check(t.count>0,"訓練行がありません");
+    auto& method=options.method;
+    auto& unknown=options.unknown;
+    auto& scaling=options.scaling;
+    int minCount=options.minCount,maxLevels=options.maxLevels;
+    check(scaling=="none" || scaling=="standard" || scaling=="robust" || scaling=="minmax",
+          "尺度の指定が不正です");
+    if(options.quantiles || scaling=="robust" || scaling=="minmax")
+        check(!numeric.empty(),"数値列が必要です");
     check(method=="mean" || method=="median" || method=="zero","補完方法が不正です");
     check(unknown=="bucket" || unknown=="ignore" || unknown=="error","未知カテゴリ方針が不正です");
     set<string> requested(numeric.begin(),numeric.end());
@@ -203,19 +277,26 @@ static Model learn(const Table& t,Names numeric,Names categorical,string method,
     };
     for(auto& s:numeric){
         Numeric n{index(s)};
-        n.fit(t,method,standardize);
+        n.fit(t,options);
+        if(n.bounds){
+            finiteResult(n.project(n.bounds->first));
+            finiteResult(n.project(n.bounds->second));
+        }
         m.numbers.push_back(n);
     }
-    size_t bytes=0,width=numeric.size();
+    size_t bytes=0,keys=0;
+    size_t keyLimit=minCount==1 && maxLevels==maxWidth ? maxWidth-numeric.size() : maxCategoryKeys;
     for(auto& s:categorical){
-        Categorical c{index(s),{}};
+        Categorical c;
+        c.index=index(s);
         for(int r=1;r<=t.count;r++){
             string key=category(t.cell(r,c.index));
-            if(!key.empty() && c.levels.emplace(key,0).second){
+            if(!key.empty() && ++c.levels[key]==1){
                 bytes+=key.size();
-                check(bytes<=maxBytes && ++width<=maxWidth,"カテゴリ数または容量の上限です");
+                check(bytes<=maxBytes && ++keys<=keyLimit,"カテゴリ数または容量の上限です");
             }
         }
+        c.group(minCount,maxLevels);
         m.categories.push_back(std::move(c));
     }
     m.finish();

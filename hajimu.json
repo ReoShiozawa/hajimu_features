@@ -1,7 +1,7 @@
 {
   "schema_version": 2,
   "name": "hajimu_features",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "description": "訓練表で学習した数値補完・標準化・One-hot変換と前処理モデルの保存",
   "author": "Reo Shiozawa",
   "license": "MIT",
